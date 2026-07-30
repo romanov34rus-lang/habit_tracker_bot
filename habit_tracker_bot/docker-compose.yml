@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  # --------------------------------------------
+  # PostgreSQL - База данных
+  # --------------------------------------------
+  postgres:
+    image: postgres:15-alpine
+    container_name: habit_tracker_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - habit_tracker_network
+
+  # --------------------------------------------
+  # Backend - FastAPI приложение
+  # --------------------------------------------
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: habit_tracker_backend
+    command: >
+      sh -c "alembic upgrade head && 
+             uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "8000:8000"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_SERVER=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB}
+      - SECRET_KEY=${SECRET_KEY}
+      - ALGORITHM=${ALGORITHM}
+      - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES}
+      - HABIT_PERIOD_DAYS=${HABIT_PERIOD_DAYS}
+      - DEBUG=${DEBUG}
+    volumes:
+      - ./backend:/app/backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - habit_tracker_network
+
+  # --------------------------------------------
+  # Telegram Bot
+  # --------------------------------------------
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: habit_tracker_bot
+    command: python bot/main.py
+    environment:
+      - BOT_TOKEN=${BOT_TOKEN}
+      - API_URL=http://backend:8000
+      - DEBUG=${DEBUG}
+    volumes:
+      - ./bot:/app/bot
+    depends_on:
+      - backend
+    networks:
+      - habit_tracker_network
+
+  # --------------------------------------------
+  # Scheduler - Планировщик задач
+  # --------------------------------------------
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: habit_tracker_scheduler
+    command: python scheduler/main.py
+    environment:
+      - API_URL=http://backend:8000
+      - BOT_TOKEN=${BOT_TOKEN}
+      - NOTIFICATION_TIME=${NOTIFICATION_TIME}
+      - TIMEZONE=${TIMEZONE}
+      - DEBUG=${DEBUG}
+    volumes:
+      - ./scheduler:/app/scheduler
+    depends_on:
+      - backend
+    networks:
+      - habit_tracker_network
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  habit_tracker_network:
+    driver: bridge
